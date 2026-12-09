@@ -6,6 +6,10 @@
 // in tolerance_breaks): non ha senso sollecitare a fumare chi sta facendo una pausa.
 // Le notifiche push di milestone/check-in della pausa non sono ancora implementate qui
 // (solo in-app per ora, vedi app.js checkBreakNotifications).
+// Dal 2026-12 (streak del diario): salta anche chi ha segnato "oggi niente" (day_checkins),
+// la serie conta sessioni + check-in + giorni di pausa conclusa (stessa regola della Home,
+// diaryStreak() in app.js), il testo e' nella lingua del profilo e il tap apre /app#log,
+// cioe' direttamente il foglio "segna veloce".
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
@@ -51,16 +55,52 @@ function shiftDate(dateStr: string, deltaDays: number): string {
   return new Date(Date.parse(dateStr + "T00:00:00Z") + deltaDays * 86400000).toISOString().slice(0, 10);
 }
 
-// Streak "ancora vivo" considerando che oggi non ha ancora segnato: giorni consecutivi con
-// almeno una sessione che terminano IERI (ieri calcolato dalla data di oggi a Roma, non in
-// UTC). Le date si leggono in ordine decrescente a pagine e ci si ferma al primo buco:
-// una select senza limite veniva troncata a max-rows (1000) righe e non era ordinata.
+// Giorni "tracciati" senza sessione: check-in "oggi niente" e giorni di pause concluse (o in
+// corso) che contano per la serie del diario. Stessa regola di breakCountsForDiary() in app.js.
+async function fetchDiaryExtraDays(userId: string, today: string): Promise<Set<string>> {
+  const extra = new Set<string>();
+  const { data: checkins } = await supabase
+    .from("day_checkins")
+    .select("date")
+    .eq("user_id", userId);
+  for (const c of checkins ?? []) extra.add(c.date);
+
+  const { data: breaks } = await supabase
+    .from("tolerance_breaks")
+    .select("start_date, end_date, is_active, attempted, origin, confirmed_at")
+    .eq("user_id", userId);
+  for (const b of breaks ?? []) {
+    const counts = b.is_active || (!!b.end_date && !b.attempted && (b.origin !== "planned" || !!b.confirmed_at));
+    if (!counts || !b.start_date) continue;
+    const last = b.end_date ? shiftDate(b.end_date, -1) : today;
+    let d = b.start_date;
+    for (let i = 0; i < 400 && d <= last; i++) {
+      extra.add(d);
+      d = shiftDate(d, 1);
+    }
+  }
+  return extra;
+}
+
+// Streak "ancora vivo" considerando che oggi non ha ancora segnato: giorni consecutivi
+// tracciati (sessione, check-in o pausa) che terminano IERI (ieri calcolato dalla data di oggi
+// a Roma, non in UTC). Le date delle sessioni si leggono in ordine decrescente a pagine e ci si
+// ferma al primo buco non coperto da check-in/pausa: una select senza limite veniva troncata
+// a max-rows (1000) righe e non era ordinata.
 async function fetchStreakAsOfYesterday(userId: string, today: string): Promise<number> {
   const PAGE = 1000;
   const yesterday = shiftDate(today, -1);
+  const extra = await fetchDiaryExtraDays(userId, today);
   let expected = yesterday;
   let streak = 0;
   let from = 0;
+  const countExtraTail = () => {
+    while (extra.has(expected)) {
+      streak++;
+      expected = shiftDate(expected, -1);
+    }
+    return streak;
+  };
   for (;;) {
     // filtro fisso (<= ieri) + offset: con un filtro che cambia a ogni pagina l'offset salterebbe righe
     const { data, error } = await supabase
@@ -70,16 +110,22 @@ async function fetchStreakAsOfYesterday(userId: string, today: string): Promise<
       .lte("date", yesterday)
       .order("date", { ascending: false })
       .range(from, from + PAGE - 1);
-    if (error || !data || data.length === 0) return streak;
+    if (error || !data || data.length === 0) return countExtraTail();
     for (const row of data) {
-      if (row.date === expected) {
+      for (;;) {
+        if (row.date === expected) {
+          streak++;
+          expected = shiftDate(expected, -1);
+          break;
+        }
+        if (row.date > expected) break; // altra sessione dello stesso giorno gia' contato
+        // row.date < expected: il giorno atteso non ha sessioni, vale se e' coperto
+        if (!extra.has(expected)) return streak; // buco: la serie finisce qui
         streak++;
         expected = shiftDate(expected, -1);
-      } else if (row.date < expected) {
-        return streak; // buco: la serie finisce qui
-      } // row.date > expected: altra sessione dello stesso giorno gia' contato
+      }
     }
-    if (data.length < PAGE) return streak;
+    if (data.length < PAGE) return countExtraTail();
     from += data.length;
   }
 }
@@ -99,7 +145,7 @@ Deno.serve(async (req) => {
 
     const { data: profiles, error: profErr } = await supabase
       .from("profiles")
-      .select("id, username, reminder_enabled, reminder_time")
+      .select("id, username, reminder_enabled, reminder_time, language")
       .eq("reminder_enabled", true);
 
     if (profErr) throw profErr;
@@ -121,6 +167,16 @@ Deno.serve(async (req) => {
 
       if (todaySmokes && todaySmokes.length > 0) continue; // già segnato, nessun promemoria
 
+      // ha segnato "oggi niente"? il diario e' a posto, nessun promemoria
+      const { data: todayCheckin } = await supabase
+        .from("day_checkins")
+        .select("id")
+        .eq("user_id", profile.id)
+        .eq("date", today)
+        .limit(1);
+
+      if (todayCheckin && todayCheckin.length > 0) continue;
+
       // pausa attiva: niente reminder a chi sta facendo una tolerance break
       const { data: activeBreaks } = await supabase
         .from("tolerance_breaks")
@@ -133,10 +189,13 @@ Deno.serve(async (req) => {
 
       const streak = await fetchStreakAsOfYesterday(profile.id, today);
 
+      const en = profile.language === "en";
       const body =
         streak >= 1
-          ? `🔥 Rischi di perdere lo streak di ${streak} giorni! Non hai ancora segnato oggi.`
-          : "📝 Non hai ancora segnato nulla oggi.";
+          ? (en
+            ? `🔥 Your ${streak}-day streak is at risk: log today's J, or "nothing today", in one tap.`
+            : `🔥 Serie di ${streak} giorni a rischio: segna la J di oggi, o «oggi niente», in un tap.`)
+          : (en ? "📝 How did today go? Log it in one tap." : "📝 Com'è andata oggi? Segnalo in un tap.");
 
       const { data: subs } = await supabase
         .from("push_subscriptions")
@@ -150,7 +209,7 @@ Deno.serve(async (req) => {
               endpoint: sub.endpoint,
               keys: { p256dh: sub.p256dh, auth: sub.auth },
             },
-            JSON.stringify({ title: "🌿 JointTracker", body, url: "/app" })
+            JSON.stringify({ title: "🌿 JointTracker", body, url: "/app#log" })
           );
           sent++;
         } catch (err: unknown) {

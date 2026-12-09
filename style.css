@@ -2465,3 +2465,304 @@ button.avatar-remove-btn { margin-top: 0; width: auto; padding: 6px 14px; font-s
 	cursor: pointer;
 	font-size: 15px;
 }
+
+/* ========== LOG VELOCE (bottone Home + foglio "segna veloce") ========== */
+/* Vedi ========== LOG VELOCE ========== in app.js. Il foglio sta sopra barra e FAB
+   (1000/1001) e sotto toast e modali (2000), cosi' il toast "salvata" resta visibile. */
+.home-hero .quick-log-btn {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 3px;
+	padding: 16px 15px 14px;
+}
+.quick-log-btn-main { font-size: 17px; font-weight: 800; letter-spacing: 0.01em; }
+.quick-log-btn-sub {
+	font-size: 12.5px;
+	font-weight: 600;
+	opacity: 0.88;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.quick-log-btn-sub[hidden] { display: none; }
+.home-hero .quick-log-btn.is-busy { opacity: 0.7; }
+.home-hero .quick-log-btn:disabled { cursor: progress; }
+
+.quick-log-links {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+	margin-top: 10px;
+}
+.quick-log-link {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	background: var(--chip);
+	border: none;
+	border-radius: var(--r-pill);
+	padding: 11px 10px;
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--sec);
+	cursor: pointer;
+	transition: transform 0.12s ease;
+}
+.quick-log-link:active { transform: scale(0.95); }
+
+/* ---- check-in "oggi niente" ---- */
+.day-checkin { margin-top: 12px; }
+.day-checkin[hidden], .day-checkin [hidden] { display: none !important; }
+.day-checkin-btn {
+	width: 100%;
+	background: transparent;
+	border: 1.5px dashed var(--badge-border);
+	border-radius: var(--r-row);
+	padding: 11px 12px;
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--heading);
+	cursor: pointer;
+	transition: transform 0.12s ease, background 0.15s ease;
+}
+.day-checkin-btn:active { transform: scale(0.98); background: var(--badge); }
+.day-checkin-done {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	background: var(--badge);
+	border-radius: var(--r-row);
+	padding: 11px 12px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--heading);
+	text-align: center;
+}
+.day-checkin-undo {
+	background: none;
+	border: none;
+	padding: 0;
+	font: inherit;
+	font-size: 12px;
+	color: var(--sec);
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.reminder-checkin-btn {
+	background: rgba(255, 255, 255, 0.95);
+	color: #e65100;
+	border: none;
+	border-radius: 8px;
+	padding: 4px 10px;
+	margin-left: 8px;
+	font-weight: 700;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+/* ---- foglio dal basso ---- */
+body.qs-open { overflow: hidden; }
+.quick-sheet-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 1500;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	background: rgba(0, 0, 0, 0);
+	transition: background calc(0.2s * var(--motion) + 0.001s) ease;
+}
+.quick-sheet-overlay[hidden] { display: none; }
+.quick-sheet-overlay.is-open { background: rgba(0, 0, 0, 0.5); }
+
+.quick-sheet {
+	position: relative;
+	width: 100%;
+	max-width: 600px;
+	max-height: 90vh;
+	max-height: 90dvh;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	background: var(--surface-solid);
+	color: var(--color-text);
+	border-radius: var(--r-hero) var(--r-hero) 0 0;
+	padding: 10px 20px calc(20px + env(safe-area-inset-bottom));
+	box-shadow: var(--shadow-lg);
+	transform: translateY(100%);
+	transition: transform calc(0.26s * var(--motion) + 0.001s) cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.quick-sheet-overlay.is-open .quick-sheet { transform: translateY(0); }
+.quick-sheet [hidden] { display: none !important; }
+
+.quick-sheet-grip {
+	width: 40px;
+	height: 5px;
+	border-radius: var(--r-pill);
+	background: rgba(var(--overlay-rgb), 0.18);
+	margin: 0 auto 8px;
+}
+.quick-sheet-close {
+	position: absolute;
+	top: 12px;
+	right: 14px;
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	border: none;
+	background: var(--chip);
+	color: var(--sec);
+	font-size: 15px;
+	cursor: pointer;
+}
+.quick-sheet-title {
+	margin: 4px 0 6px;
+	font-size: 19px;
+	font-weight: 800;
+	color: var(--heading);
+	padding-right: 40px;
+}
+
+.qs-label {
+	margin-top: 14px;
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+.qs-label small { text-transform: none; font-weight: 500; letter-spacing: 0; }
+
+.qs-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+.qs-chips--sub { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--badge-border); }
+
+.qs-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 40px;
+	padding: 8px 14px;
+	border-radius: 13px;
+	border: 1.5px solid transparent;
+	background: var(--chip);
+	color: var(--sec);
+	font: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: transform 0.1s ease;
+}
+.qs-chip:active { transform: scale(0.95); }
+.qs-chip[aria-pressed="true"] {
+	background: var(--badge);
+	border-color: var(--badge-border);
+	color: var(--heading);
+	font-weight: 700;
+}
+.qs-chip--friend { padding-left: 8px; }
+.qs-chip--friend .avatar { flex: 0 0 auto; }
+.qs-muted { font-size: 13px; color: var(--muted); }
+
+.qs-custom-grams { margin-top: 8px; }
+
+.qs-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-top: 14px;
+}
+.qs-row .qs-label { margin-top: 0; }
+.qs-stepper {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	background: var(--chip);
+	border-radius: var(--r-pill);
+	padding: 4px;
+}
+.qs-stepper button {
+	width: 38px;
+	height: 38px;
+	border-radius: 50%;
+	border: none;
+	background: var(--surface-solid);
+	color: var(--heading);
+	font-size: 20px;
+	font-weight: 700;
+	line-height: 1;
+	cursor: pointer;
+	box-shadow: var(--shadow-sm);
+}
+.qs-stepper button:disabled { opacity: 0.35; cursor: default; box-shadow: none; }
+.qs-stepper output {
+	min-width: 28px;
+	text-align: center;
+	font-size: 18px;
+	font-weight: 800;
+	color: var(--color-text);
+}
+
+.qs-note {
+	margin: 14px 0 0;
+	padding: 10px 12px;
+	border-radius: var(--r-chip);
+	background: var(--chip);
+	font-size: 13px;
+	color: var(--sec);
+}
+.qs-note--break {
+	background: var(--break-bg);
+	border: 1px solid var(--break-border);
+	color: var(--break-ink);
+	font-weight: 600;
+}
+.quick-sheet .main-btn:disabled { opacity: 0.55; cursor: default; }
+
+/* ---- stato "fatto" ---- */
+#qsDone { text-align: center; }
+#qsDone .qs-label, #qsDone .qs-chips { text-align: left; justify-content: flex-start; }
+.qs-done-check {
+	width: 58px;
+	height: 58px;
+	margin: 6px auto 4px;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+	color: #fff;
+	font-size: 28px;
+	font-weight: 800;
+	box-shadow: var(--shadow-primary);
+	animation: qsPop calc(0.35s * var(--motion) + 0.001s) cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes qsPop {
+	from { transform: scale(0.4); opacity: 0; }
+	to { transform: scale(1); opacity: 1; }
+}
+.qs-done-title { padding-right: 0; text-align: center; }
+.qs-done-summary { margin: 0; font-size: 14px; color: var(--sec); line-height: 1.5; }
+.qs-done-summary strong { color: var(--heading); }
+.qs-done-actions {
+	display: flex;
+	gap: 10px;
+	margin-top: 18px;
+}
+.qs-done-actions > button { flex: 1; margin-top: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+	.quick-sheet, .quick-sheet-overlay { transition: none; }
+	.qs-done-check { animation: none; }
+}

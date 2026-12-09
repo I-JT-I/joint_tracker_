@@ -112,6 +112,7 @@
 <!-- BANNER PROMEMORIA -->
 <div id="reminderBanner" style="display:none; position:sticky; top:0; z-index:999; background:linear-gradient(135deg,#FF9800,#E65100); color:white; padding:12px 15px; text-align:center; font-size:13px; font-weight:600;">
 	<span id="reminderBannerText"></span>
+	<button type="button" id="reminderCheckinBtn" class="reminder-checkin-btn" data-i18n="checkin.bannerBtn">🌿 Oggi niente</button>
 	<button onclick="dismissReminderBanner()" style="background:none; border:none; color:white; font-weight:bold; margin-left:10px; cursor:pointer; font-size:14px;">✕</button>
 </div>
 
@@ -186,7 +187,23 @@
 			<span id="homeMonthStat" data-i18n="home.monthStatPlaceholder">Questo mese: – sessioni</span>
 			<span id="homeReminderLine" style="display:none;"></span>
 		</div>
-		<button class="main-btn" onclick="showPage('add')" data-i18n="home.newSession">➕ Nuova sessione</button>
+		<!-- Log veloce (vedi ========== LOG VELOCE ========== in app.js): un tap ripete l'ultima
+		     sessione, il foglio "segna veloce" copre piu' J, giorni passati e amici. -->
+		<button type="button" class="main-btn quick-log-btn" id="quickLogBtn">
+			<span class="quick-log-btn-main" id="quickLogBtnLabel" data-i18n="quick.btnFirst">⚡ Segna una J</span>
+			<span class="quick-log-btn-sub" id="quickLogBtnSub" hidden></span>
+		</button>
+		<div class="quick-log-links">
+			<button type="button" class="quick-log-link" id="quickLogMoreBtn" data-i18n="quick.linkMore">🕐 Più J o prima</button>
+			<button type="button" class="quick-log-link" id="quickLogFullBtn" data-i18n="quick.linkFull">✏️ Con dettagli</button>
+		</div>
+		<div class="day-checkin" id="dayCheckinRow" hidden>
+			<button type="button" class="day-checkin-btn" id="dayCheckinBtn"></button>
+			<div class="day-checkin-done" id="dayCheckinDone" hidden>
+				<span id="dayCheckinDoneText"></span>
+				<button type="button" class="day-checkin-undo" id="dayCheckinUndoBtn" data-i18n="checkin.undo">annulla</button>
+			</div>
+		</div>
 		<div id="homeAchievementTeaser" style="display:none; margin-top:12px; font-size:13px; color:var(--heading); font-weight:600;"></div>
 	</div>
 
@@ -209,7 +226,7 @@
 		</div>
 		<div class="break-progress-track"><div class="break-progress-fill" id="homeBreakProgressBar" style="width:0%;"></div></div>
 		<div id="homeBreakProgressLabel" class="home-break-progress-label"></div>
-		<button class="secondary-btn home-break-log-btn" onclick="showPage('add')" data-i18n="breaks.homeLogSession">hai fumato? segna qui</button>
+		<button type="button" class="secondary-btn home-break-log-btn" id="homeBreakLogBtn" data-i18n="breaks.homeLogSession">hai fumato? segna qui</button>
 	</div>
 
 	<div class="card home-stock-hero is-loading" id="homeStockCard">
@@ -1036,6 +1053,71 @@
 	</div>
 </div>
 </main>
+
+<!-- FOGLIO "SEGNA VELOCE" (vedi ========== LOG VELOCE ========== in app.js).
+     Due stati: compose (cosa / quante / quando / con chi) e done (conferma + annulla +
+     dettagli opzionali). Le scelte sono <button aria-pressed>, non radio: si disegnano da JS. -->
+<div id="quickLogSheet" class="quick-sheet-overlay" hidden>
+	<div class="quick-sheet" role="dialog" aria-modal="true" aria-labelledby="qsTitle">
+		<div class="quick-sheet-grip" aria-hidden="true"></div>
+		<button type="button" class="quick-sheet-close" id="qsCloseBtn" data-i18n-aria-label="common.close" aria-label="Chiudi">✕</button>
+
+		<div id="qsCompose">
+			<h3 class="quick-sheet-title" id="qsTitle" data-i18n="quick.sheetTitle">⚡ Segna veloce</h3>
+
+			<div class="qs-label" data-i18n="quick.what">Cosa?</div>
+			<div class="qs-chips" id="qsSubstance"></div>
+			<div class="qs-chips" id="qsGrams"></div>
+			<input type="text" id="qsCustomGrams" class="qs-custom-grams" inputmode="decimal" autocomplete="off" maxlength="6" data-i18n-placeholder="quick.customGramsPlaceholder" placeholder="Grammi" hidden>
+
+			<div class="qs-row">
+				<div class="qs-label" data-i18n="quick.howMany">Quante?</div>
+				<div class="qs-stepper">
+					<button type="button" id="qsMinus" data-i18n-aria-label="quick.less" aria-label="Una in meno">−</button>
+					<output id="qsCount" aria-live="polite">1</output>
+					<button type="button" id="qsPlus" data-i18n-aria-label="quick.more" aria-label="Una in più">+</button>
+				</div>
+			</div>
+
+			<div class="qs-label" data-i18n="quick.when">Quando?</div>
+			<div class="qs-chips" id="qsWhen"></div>
+			<div class="qs-chips qs-chips--sub" id="qsMoment" hidden></div>
+
+			<div id="qsFriendsBlock" hidden>
+				<div class="qs-label"><span data-i18n="quick.withWho">Con chi?</span> <small data-i18n="quick.optional">(opzionale)</small></div>
+				<div class="qs-chips" id="qsFriends"></div>
+				<div id="qsBroughtBlock" hidden>
+					<div class="qs-label" data-i18n="quick.whoBrought">Chi l'ha portata?</div>
+					<div class="qs-chips" id="qsBrought"></div>
+				</div>
+			</div>
+
+			<p class="qs-note qs-note--break" id="qsBreakWarn" hidden></p>
+			<p class="qs-note" id="qsOfflineNote" hidden></p>
+
+			<button type="button" class="main-btn" id="qsSaveBtn">⚡</button>
+		</div>
+
+		<div id="qsDone" hidden>
+			<div class="qs-done-check" aria-hidden="true">✓</div>
+			<h3 class="quick-sheet-title qs-done-title" id="qsDoneTitle"></h3>
+			<p class="qs-done-summary" id="qsDoneSummary"></p>
+
+			<div id="qsDetails">
+				<div class="qs-label"><span data-i18n="add.context">🏷️ Contesto (opzionale)</span></div>
+				<div class="qs-chips" id="qsContext"></div>
+				<div class="qs-label"><span data-i18n="add.moodAfter">😊 Umore dopo (opzionale)</span></div>
+				<div class="qs-chips" id="qsMood"></div>
+			</div>
+			<p class="qs-note" id="qsDoneNote" hidden></p>
+
+			<div class="qs-done-actions">
+				<button type="button" class="secondary-btn" id="qsUndoBtn" data-i18n="quick.undo">↩️ Annulla</button>
+				<button type="button" class="main-btn" id="qsDoneBtn" data-i18n="quick.done">Fatto</button>
+			</div>
+		</div>
+	</div>
+</div>
 
 <!-- BARRA DI NAVIGAZIONE INFERIORE (visibilità gestita da app.js, come #header) -->
 <nav id="bottomNav" aria-label="Navigazione principale">

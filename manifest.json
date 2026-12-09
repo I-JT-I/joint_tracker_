@@ -59,5 +59,21 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Segna una J",
+      "short_name": "Segna J",
+      "description": "Apre il foglio per segnare una J in un tap",
+      "url": "/app#log",
+      "icons": [{ "src": "icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Nuova sessione completa",
+      "short_name": "Sessione",
+      "description": "Apre il form completo di inserimento",
+      "url": "/app#add",
+      "icons": [{ "src": "icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+    }
   ]
 }
