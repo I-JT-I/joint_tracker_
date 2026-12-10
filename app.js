@@ -41,6 +41,17 @@
 	let homeAnimateOnce = false; // idem per il numero streak della Home
 	let achievementsLoaded = false;
 	let isGuestMode = false;
+	// Streak del diario (vedi ========== STREAK DEL DIARIO ==========): giorni segnati "oggi
+	// niente" ("YYYY-MM-DD") e l'ultimo check-in fatto in questa visita (per "annulla").
+	let dayCheckins = new Set();
+	let lastCheckinDate = null;
+	// Log veloce (vedi ========== LOG VELOCE ==========)
+	let quickState = null;        // scelte del foglio in modalita' "compose"
+	let quickLast = null;         // ultimo log veloce: per Annulla e dettagli nello stato "fatto"
+	let quickFriends = null;      // amici per "Con chi?", ordinati per sessioni condivise insieme
+	let quickFriendsLoading = false;
+	let quickSaving = false;
+	let pendingLaunchIntent = null; // '#log' / '#add' da scorciatoia PWA, consumato da showApp()
 
 // ========== TEMA (chiaro/scuro/automatico) ==========
 function getStoredThemePref() {
@@ -491,6 +502,10 @@ document.getElementById("customGrams").addEventListener('input', updateDivideMes
 
 	function showLoginPage() {
 		authMode = 'login';
+		dayCheckins = new Set();
+		lastCheckinDate = null;
+		quickFriends = null;
+		closeQuickSheet();
 		document.getElementById('page-auth').classList.add('active');
 		document.getElementById('header').style.display = 'none';
 		document.getElementById('bottomNav')?.classList.remove('is-visible');
@@ -718,8 +733,10 @@ if (mode === 'signup') {
 			achievementsLoaded = true;
 			renderAchievements();
 			getLocationAuto();
+			loadDayCheckins();
 			await loadPurchases();
 			renderAvatarSettings();
+			await consumeLaunchIntent();
 			return;
 		}
 
@@ -742,8 +759,11 @@ if (mode === 'signup') {
 		// riga in leaderboard/contributori usa currentUserProfile?.avatar_url,
 		// altrimenti mancava finché non si apriva Impostazioni (unico altro
 		// chiamante). Scrive anche il DOM Impostazioni (sempre presente, nascosto).
-		loadUserProfile()
+		loadUserProfile(),
+		loadDayCheckins()
 	]);
+	// Scorciatoia PWA / link #log: apre il foglio "segna veloce" (vedi LINK PROFONDI)
+	consumeLaunchIntent();
 	// Sessioni rimaste in coda offline da un avvio precedente: ora c'e' un utente loggato.
 	await flushPendingSessions();
 	}
@@ -981,6 +1001,7 @@ async function flushPendingSessions() {
 	// SOLO se tutto è andato a buon fine: in caso di errore i dati restano (duplicati temporanei
 	// preferibili a una perdita) e si riprova al prossimo login.
 	async function migrateGuestDataToAccount(userId) {
+		await migrateGuestCheckins(userId);
 		if (!hasGuestData()) {
 			try { localStorage.removeItem(GUEST_MODE_KEY); } catch (e) {}
 			return;
@@ -2103,7 +2124,10 @@ function updateMap() {
 		const greeting = hour < 6 ? t('home.greetingNight') : hour < 12 ? t('home.greetingMorning') : hour < 18 ? t('home.greetingAfternoon') : t('home.greetingEvening');
 		greetingEl.textContent = greeting;
 
-		const streakVal = calculateStreak();
+		// Serie del diario (sessioni + "oggi niente" + giorni di pausa), non solo giorni con
+		// sessione: vedi ========== STREAK DEL DIARIO ==========.
+		const diarySet = diaryDayNumSet();
+		const streakVal = diaryStreak(diarySet);
 		// Anima i contatori solo quando i dati sono davvero caricati. Al boot showApp()
 		// disegna la Home mentre smokes è ancora [] (loadData() gira in parallelo): senza
 		// questo gate il primo render lancerebbe un count-up verso 0 che, ancora in corso
@@ -2121,7 +2145,7 @@ function updateMap() {
 		// Sotto-riga: "record N giorni" se il miglior streak storico supera quello attuale
 		const bestEl = document.getElementById('homeStreakBest');
 		if (bestEl) {
-			const best = longestStreak();
+			const best = longestDiaryStreak(diarySet);
 			bestEl.textContent = best > streakVal ? ' · ' + t('home.streakBest', { days: best }) : '';
 		}
 
@@ -2172,6 +2196,9 @@ function updateMap() {
 		} else {
 			reminderLine.style.display = 'none';
 		}
+
+		renderQuickLogButton();
+		renderDayCheckinRow(diarySet);
 
 		const teaserEl = document.getElementById('homeAchievementTeaser');
 		if (unlockedAchievements.length > 0) {
@@ -4965,6 +4992,9 @@ async function loadBreaks(skipDetection, depth = 0) {
 
 	renderBreakCard();
 	renderHomeBreakState();
+	// la serie del diario e il banner promemoria contano anche i giorni di pausa
+	renderHomeSummary();
+	checkReminderBanner();
 	if (!smokesLoaded) return; // niente notifiche/suggerimenti calcolati su dati mancanti
 	if (activeBreak) {
 		await checkBreakNotifications(activeBreak);
@@ -5879,18 +5909,21 @@ function checkReminderBanner() {
 	}
 
 	const today = todayStr(); // data locale: toISOString() e' UTC e fra 00:00 e 02:00 era ieri
-	const hasToday = smokes.some(s => s.date === today);
+	// Oggi "tracciato" = una sessione, un check-in "oggi niente" o un giorno di pausa: in tutti
+	// e tre i casi il diario e' a posto e il banner non serve (prima compariva anche in pausa).
+	const diarySet = diaryDayNumSet();
+	const hasToday = diarySet.has(dayNum(today));
 
 	if (hasToday) {
 		banner.style.display = 'none';
 		return;
 	}
 
-	const streak = calculateStreak();
+	const streak = diaryStreak(diarySet);
 	if (streak >= 1) {
-		textEl.textContent = t('reminder.streakRisk', { streak });
+		textEl.textContent = t('reminder.streakRiskDiary', { streak });
 	} else {
-		textEl.textContent = t('reminder.nothingLoggedToday');
+		textEl.textContent = t('reminder.nothingLoggedTodayDiary');
 	}
 	banner.style.display = 'block';
 }
@@ -6978,3 +7011,884 @@ async function installApp() {
 }
 
 updateInstallUI();
+
+// ========== LOG VELOCE (un tap + foglio "segna veloce") ==========
+// Segnare deve costare meno fatica possibile, se no la gente smette (dati 2026-12: 7 utenti
+// registrati su 19 non hanno mai segnato una sessione, e molte sessioni arrivano a posteriori,
+// a blocchi). Tre ingressi:
+// - bottone Home "⚡ Segna una J": UN tap salva subito una sessione uguale all'ultima sessione
+//   personale (non condivisa), adesso. Il foglio si apre poi in stato "fatto" con Annulla e
+//   dettagli opzionali (contesto, umore). Senza un'ultima sessione apre il foglio di scelta.
+// - foglio "segna veloce": cosa / quante / quando (adesso, prima oggi, ieri, 2 giorni fa +
+//   momento della giornata) / con chi. Con amici crea una sessione condivisa per J tramite
+//   create_shared_session, con la stessa semantica dei grammi di saveData().
+// - scorciatoia PWA (manifest.json -> /app#log) e link profondi #log / #add.
+// Il salvataggio replica i rami di saveData() (ospite / offline in coda / insert / condivisa)
+// senza toccarla: il form completo resta com'era.
+
+const QUICK_GRAM_OPTIONS = [0.2, 0.3, 0.5, 1];
+const QUICK_MAX_COUNT = 10;
+const QUICK_MOMENTS = [
+	{ key: 'morning', time: '10:00', label: 'quick.momentMorning' },
+	{ key: 'afternoon', time: '16:00', label: 'quick.momentAfternoon' },
+	{ key: 'evening', time: '21:00', label: 'quick.momentEvening' },
+	{ key: 'night', time: '23:30', label: 'quick.momentNight' },
+];
+const QUICK_WHEN = [
+	{ key: 'now', label: 'quick.whenNow', offset: 0 },
+	{ key: 'today', label: 'quick.whenEarlierToday', offset: 0 },
+	{ key: 'yesterday', label: 'quick.whenYesterday', offset: -1 },
+	{ key: 'twoDays', label: 'quick.whenTwoDaysAgo', offset: -2 },
+];
+const QUICK_CONTEXTS = [
+	{ key: 'relax', label: 'add.contextRelax' },
+	{ key: 'social', label: 'add.contextSocial' },
+	{ key: 'creativo', label: 'add.contextCreative' },
+	{ key: 'sonno', label: 'add.contextSleep' },
+];
+
+// Stato del foglio: quickState / quickLast / quickFriends / quickSaving (in VARIABILI GLOBALI).
+
+function quickRound(v) {
+	return Math.round((Number(v) || 0) * 100) / 100;
+}
+
+// Sessione personale "ripetibile": non condivisa e inserita dall'utente stesso (le righe che
+// un amico crea per te in una condivisa hanno created_by diverso e quote divise per N).
+function isOwnSoloSession(s) {
+	if (sessionParticipantCount(s) > 1) return false;
+	if (isGuestMode || !currentUser) return true;
+	return !s.created_by || s.created_by === currentUser.id;
+}
+
+// Modello per il tap singolo: l'ultima sessione personale con grammi > 0 (smokes e' ordinato
+// per ts decrescente, cioe' per momento di salvataggio). null se non ce n'e' nessuna.
+function quickTemplate() {
+	for (const s of smokes) {
+		if (!isOwnSoloSession(s)) continue;
+		const p = personalSplit(s);
+		const fumo = quickRound(p.fumo);
+		const erba = quickRound(p.erba);
+		if (fumo + erba <= 0) continue;
+		return { fumo, erba, notMine: !!s.not_mine };
+	}
+	return null;
+}
+
+function quickWhatLabel(sp) {
+	const g = v => fmtNum(v, 2, 1) + ' g';
+	if (sp.fumo > 0 && sp.erba > 0) return `🍫 ${g(sp.fumo)} + 🍃 ${g(sp.erba)}`;
+	if (sp.erba > 0) return `🍃 ${g(sp.erba)}`;
+	return `🍫 ${g(sp.fumo)}`;
+}
+
+function renderQuickLogButton() {
+	const label = document.getElementById('quickLogBtnLabel');
+	const sub = document.getElementById('quickLogBtnSub');
+	if (!label || !sub) return;
+	label.textContent = t('quick.btnFirst');
+	const tpl = smokesLoaded ? quickTemplate() : null;
+	if (tpl) {
+		const what = quickWhatLabel(tpl) + (tpl.notMine ? ' · ' + t('quick.notMineShort') : '');
+		sub.textContent = t('quick.btnSubLast', { what });
+		sub.hidden = false;
+	} else {
+		sub.hidden = true;
+	}
+}
+
+// Tap sul bottone grande in Home.
+async function onQuickLogTap() {
+	if (quickSaving) return;
+	if (!smokesLoaded) await whenSmokesSettled();
+	const tpl = quickTemplate();
+	if (!tpl) { openQuickSheet(); return; }
+	await quickLogSave({
+		split: { fumo: tpl.fumo, erba: tpl.erba },
+		notMine: tpl.notMine,
+		when: 'now',
+		moment: null,
+		entries: [{ date: todayStr(), time: nowTimeStr() }],
+		friends: [],
+		brought: null,
+	}, 'one-tap');
+}
+
+// ---------- foglio: apertura / chiusura ----------
+function quickSheetEl(id) { return document.getElementById(id); }
+
+function openQuickSheet() {
+	if (!currentUser && !isGuestMode) return;
+	const tpl = quickTemplate();
+	const base = tpl || { fumo: 0.3, erba: 0, notMine: false };
+	const total = quickRound(base.fumo + base.erba);
+	const substance = base.fumo > 0 && base.erba > 0 ? 'mix' : (base.erba > 0 ? 'erba' : 'fumo');
+	const preset = QUICK_GRAM_OPTIONS.find(g => g === total);
+	quickState = {
+		substance,
+		grams: preset !== undefined ? String(preset) : 'custom',
+		customGrams: preset !== undefined ? '' : String(total),
+		exactSplit: tpl ? { fumo: tpl.fumo, erba: tpl.erba } : null, // ripetuto tale e quale finche' non si tocca "Cosa?"
+		notMine: !!base.notMine,
+		count: 1,
+		when: 'now',
+		moment: null,
+		friends: [],
+		brought: currentUser ? currentUser.id : null,
+	};
+	quickLast = null;
+	quickSheetEl('qsCompose').hidden = false;
+	quickSheetEl('qsDone').hidden = true;
+	renderQuickCompose();
+	showQuickSheet();
+	if (!isGuestMode) loadQuickFriends();
+}
+
+function showQuickSheet() {
+	const overlay = quickSheetEl('quickLogSheet');
+	if (!overlay) return;
+	overlay.hidden = false;
+	document.body.classList.add('qs-open');
+	requestAnimationFrame(() => overlay.classList.add('is-open'));
+}
+
+// Chiusura: dallo stato "fatto" salva prima gli eventuali dettagli scelti.
+async function closeQuickSheet() {
+	const overlay = quickSheetEl('quickLogSheet');
+	if (!overlay || overlay.hidden) return;
+	overlay.classList.remove('is-open');
+	overlay.hidden = true;
+	document.body.classList.remove('qs-open');
+	const last = quickLast;
+	quickLast = null;
+	quickState = null;
+	if (last) await quickApplyDetails(last);
+}
+
+// ---------- foglio: stato "compose" ----------
+function quickChip(key, html, pressed, extraClass) {
+	return `<button type="button" class="qs-chip${extraClass ? ' ' + extraClass : ''}" data-key="${escapeHtml(String(key))}" aria-pressed="${pressed ? 'true' : 'false'}">${html}</button>`;
+}
+
+// Momenti della giornata ammessi per il giorno scelto: per "prima, oggi" solo quelli gia' passati.
+function quickMomentsFor(whenKey) {
+	if (whenKey !== 'today') return QUICK_MOMENTS;
+	const now = nowTimeStr();
+	return QUICK_MOMENTS.filter(m => m.time < now);
+}
+
+function quickDateFor(whenKey) {
+	const w = QUICK_WHEN.find(x => x.key === whenKey) || QUICK_WHEN[0];
+	return shiftDateStr(todayStr(), w.offset);
+}
+
+function quickAddMinutes(hhmm, minutes) {
+	const [h, m] = hhmm.split(':').map(Number);
+	const total = Math.min(23 * 60 + 59, h * 60 + m + minutes);
+	return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+// Date/orari delle N sessioni: "adesso" tutte ora; nel passato dal momento scelto, un'ora
+// l'una dall'altra, mai oltre le 23:59 e, se e' oggi, mai nel futuro.
+function quickEntries(st) {
+	const today = todayStr();
+	const now = nowTimeStr();
+	if (st.when === 'now') return Array.from({ length: st.count }, () => ({ date: today, time: now }));
+	const date = quickDateFor(st.when);
+	const moment = QUICK_MOMENTS.find(m => m.key === st.moment) || QUICK_MOMENTS[2];
+	return Array.from({ length: st.count }, (_, i) => {
+		let time = quickAddMinutes(moment.time, i * 60);
+		if (date === today && time > now) time = now;
+		return { date, time };
+	});
+}
+
+// Grammi della singola J secondo le scelte, o null se la quantita' non e' valida.
+function quickSplitFromState(st) {
+	if (st.exactSplit) return st.exactSplit;
+	const g = st.grams === 'custom'
+		? parseFloat(String(st.customGrams || '').replace(',', '.'))
+		: parseFloat(st.grams);
+	if (!g || !isFinite(g) || g <= 0 || g > 100) return null;
+	if (st.substance === 'mix') return { fumo: quickRound(g / 2), erba: quickRound(g - quickRound(g / 2)) };
+	if (st.substance === 'erba') return { fumo: 0, erba: quickRound(g) };
+	return { fumo: quickRound(g), erba: 0 };
+}
+
+function quickFriendNames(ids) {
+	const names = ids.map(id => (quickFriends || []).find(f => f.id === id)?.username).filter(Boolean);
+	if (names.length === 0) return '';
+	if (names.length === 1) return names[0];
+	return t('quick.andOthers', { name: names[0], count: names.length - 1 });
+}
+
+function renderQuickCompose() {
+	const st = quickState;
+	if (!st) return;
+
+	quickSheetEl('qsSubstance').innerHTML =
+		quickChip('fumo', escapeHtml(t('common.smoke')), st.substance === 'fumo') +
+		quickChip('erba', escapeHtml(t('common.weed')), st.substance === 'erba') +
+		quickChip('mix', escapeHtml(t('quick.mixed')), st.substance === 'mix');
+
+	// Con un'ultima sessione "Misto" a grammi diversi (es. 0,2 + 0,3) il chip mostra lo split
+	// esatto finche' non si cambia nulla.
+	const exactMix = !!(st.exactSplit && st.exactSplit.fumo > 0 && st.exactSplit.erba > 0);
+	const gramChips = QUICK_GRAM_OPTIONS.map(g =>
+		quickChip(String(g), fmtNum(g, 2, 1) + ' g', !exactMix && st.grams === String(g)));
+	const customLabel = exactMix
+		? escapeHtml(quickWhatLabel(st.exactSplit))
+		: (st.grams === 'custom' && st.customGrams ? fmtNum(parseFloat(String(st.customGrams).replace(',', '.')) || 0, 2, 1) + ' g' : escapeHtml(t('quick.other')));
+	quickSheetEl('qsGrams').innerHTML = gramChips.join('') + quickChip('custom', customLabel, st.grams === 'custom' || exactMix);
+	const customInput = quickSheetEl('qsCustomGrams');
+	customInput.hidden = !(st.grams === 'custom' && !exactMix);
+	if (document.activeElement !== customInput) customInput.value = st.customGrams || '';
+
+	quickSheetEl('qsCount').textContent = st.count;
+	quickSheetEl('qsMinus').disabled = st.count <= 1;
+	quickSheetEl('qsPlus').disabled = st.count >= QUICK_MAX_COUNT;
+
+	const todayMoments = quickMomentsFor('today');
+	quickSheetEl('qsWhen').innerHTML = QUICK_WHEN
+		.filter(w => w.key !== 'today' || todayMoments.length > 0)
+		.map(w => quickChip(w.key, escapeHtml(t(w.label)), st.when === w.key))
+		.join('');
+
+	const momentEl = quickSheetEl('qsMoment');
+	if (st.when === 'now') {
+		momentEl.hidden = true;
+	} else {
+		const moments = quickMomentsFor(st.when);
+		if (!moments.some(m => m.key === st.moment)) {
+			st.moment = st.when === 'today' ? moments[moments.length - 1]?.key : 'evening';
+		}
+		momentEl.innerHTML = moments.map(m => quickChip(m.key, escapeHtml(t(m.label)), st.moment === m.key)).join('');
+		momentEl.hidden = false;
+	}
+
+	renderQuickFriends();
+
+	// Avvisi: pausa attiva che verrebbe chiusa, offline
+	const entries = quickEntries(st);
+	const lastDate = entries.reduce((max, e) => (e.date > max ? e.date : max), entries[0].date);
+	const warn = quickSheetEl('qsBreakWarn');
+	if (!isGuestMode && activeBreak && lastDate >= activeBreak.start_date) {
+		const days = breakDaysElapsed(activeBreak);
+		warn.textContent = tn('quick.breakWarn', days, { days });
+		warn.hidden = false;
+	} else {
+		warn.hidden = true;
+	}
+
+	const offline = !navigator.onLine && !isGuestMode;
+	const offNote = quickSheetEl('qsOfflineNote');
+	offNote.hidden = !offline;
+	if (offline) offNote.textContent = st.friends.length ? t('quick.sharedNeedsOnline') : t('quick.offlineNote');
+
+	const split = quickSplitFromState(st);
+	const saveBtn = quickSheetEl('qsSaveBtn');
+	saveBtn.textContent = st.friends.length
+		? t('quick.saveBtnShared', { count: st.count, friends: quickFriendNames(st.friends) })
+		: t('quick.saveBtn', { count: st.count });
+	saveBtn.disabled = quickSaving || !split || (offline && st.friends.length > 0);
+}
+
+function renderQuickFriends() {
+	const block = quickSheetEl('qsFriendsBlock');
+	const st = quickState;
+	if (!block || !st) return;
+	if (isGuestMode || !currentUser) { block.hidden = true; return; }
+	block.hidden = false;
+	const el = quickSheetEl('qsFriends');
+	if (quickFriends === null) {
+		el.innerHTML = `<span class="qs-muted">${escapeHtml(t('common.loading'))}</span>`;
+	} else if (quickFriends.length === 0) {
+		el.innerHTML = `<span class="qs-muted">${escapeHtml(t('quick.noFriendsHint'))}</span>`;
+	} else {
+		el.innerHTML = quickFriends.map(f =>
+			quickChip(f.id, `${avatarMarkup(f.avatar_url, f.username, 20)}<span>${escapeHtml(f.username)}</span>`, st.friends.includes(f.id), 'qs-chip--friend')
+		).join('');
+	}
+
+	const broughtBlock = quickSheetEl('qsBroughtBlock');
+	if (st.friends.length === 0) { broughtBlock.hidden = true; return; }
+	const people = [{ id: currentUser.id, label: t('quick.me') },
+		...st.friends.map(id => ({ id, label: (quickFriends || []).find(f => f.id === id)?.username || '?' }))];
+	if (!people.some(p => p.id === st.brought)) st.brought = currentUser.id;
+	quickSheetEl('qsBrought').innerHTML = people.map(p => quickChip(p.id, escapeHtml(p.label), st.brought === p.id)).join('');
+	broughtBlock.hidden = false;
+}
+
+// Amici accettati, prima quelli con cui hai piu' sessioni condivise.
+async function loadQuickFriends() {
+	if (quickFriendsLoading || isGuestMode || !currentUser) return;
+	if (quickFriends !== null) { renderQuickFriends(); return; }
+	quickFriendsLoading = true;
+	try {
+		const friends = await getMyFriendsList();
+		const freq = {};
+		for (const s of smokes) {
+			if (!Array.isArray(s.shared_with)) continue;
+			for (const id of s.shared_with) freq[id] = (freq[id] || 0) + 1;
+		}
+		quickFriends = friends.slice().sort((a, b) =>
+			(freq[b.id] || 0) - (freq[a.id] || 0) || String(a.username || '').localeCompare(String(b.username || '')));
+	} catch (e) {
+		quickFriends = [];
+	} finally {
+		quickFriendsLoading = false;
+	}
+	if (quickState) renderQuickCompose();
+}
+
+function onQuickChipClick(containerId, key) {
+	const st = quickState;
+	if (!st) return;
+	switch (containerId) {
+		case 'qsSubstance':
+			st.substance = key;
+			st.exactSplit = null;
+			break;
+		case 'qsGrams':
+			st.grams = key;
+			st.exactSplit = null;
+			if (key === 'custom') requestAnimationFrame(() => quickSheetEl('qsCustomGrams')?.focus());
+			break;
+		case 'qsWhen':
+			st.when = key;
+			break;
+		case 'qsMoment':
+			st.moment = key;
+			break;
+		case 'qsFriends':
+			st.friends = st.friends.includes(key) ? st.friends.filter(id => id !== key) : [...st.friends, key];
+			break;
+		case 'qsBrought':
+			st.brought = key;
+			break;
+		default:
+			return;
+	}
+	renderQuickCompose();
+}
+
+async function onQuickSaveClick() {
+	const st = quickState;
+	if (!st || quickSaving) return;
+	const split = quickSplitFromState(st);
+	if (!split) { alert(t('quick.invalidGrams')); return; }
+	if (st.friends.length && !navigator.onLine) { alert(t('quick.sharedNeedsOnline')); return; }
+	await quickLogSave({
+		split,
+		notMine: st.exactSplit ? st.notMine : false,
+		when: st.when,
+		moment: st.when === 'now' ? null : st.moment,
+		entries: quickEntries(st),
+		friends: st.friends.slice(),
+		brought: st.brought,
+	}, st.friends.length ? 'sheet-shared' : (st.when === 'now' ? 'sheet' : 'sheet-past'));
+}
+
+// Posizione per una J "adesso": l'ultima rilevata (getLocationAuto all'avvio), con lo stesso
+// aggancio ai posti salvati di saveData(). Mai per le J nel passato: sarebbe la posizione sbagliata.
+function quickResolveLocation() {
+	if (!currentLocation.lat || !currentLocation.lng) return { lat: null, lng: null, name: currentLocation.name || null };
+	let name = currentLocation.name || null;
+	userPlaces.forEach(p => {
+		const d = getDist(currentLocation.lat, currentLocation.lng, p.latitude, p.longitude);
+		if (d <= (p.radius || 50)) name = p.name;
+	});
+	return { lat: currentLocation.lat, lng: currentLocation.lng, name };
+}
+
+function setQuickBusy(busy) {
+	const btn = document.getElementById('quickLogBtn');
+	if (btn) { btn.disabled = busy; btn.classList.toggle('is-busy', busy); }
+	const save = quickSheetEl('qsSaveBtn');
+	if (save) {
+		save.disabled = busy;
+		if (busy) save.textContent = t('quick.saving');
+	}
+}
+
+// ---------- salvataggio ----------
+async function quickLogSave(plan, source) {
+	if (quickSaving) return;
+	if (!currentUser && !isGuestMode) return;
+	quickSaving = true;
+	setQuickBusy(true);
+	try {
+		const { split, entries } = plan;
+		const type = split.fumo > 0 && split.erba > 0 ? 'fumo-erba' : (split.erba > 0 ? 'erba' : 'fumo');
+		// Con una pausa in corso (o pianificata) il salvataggio la chiude/la segna come tentata:
+		// un Annulla non la riaprirebbe, quindi in quel caso niente Annulla (si corregge dal Registro).
+		const hadBreak = !isGuestMode && !!(activeBreak || pendingBreak);
+		const loc = plan.when === 'now' ? quickResolveLocation() : { lat: null, lng: null, name: null };
+		const baseTs = Date.now();
+		const tsList = entries.map((_, i) => baseTs + i); // unique(user_id, ts): un ts per J
+		let mode;
+		let savedTs = tsList;
+
+		if (plan.friends.length > 0 && !isGuestMode) {
+			mode = 'shared';
+			savedTs = [];
+			const ids = [currentUser.id, ...plan.friends];
+			for (let i = 0; i < entries.length; i++) {
+				// stessa semantica di saveData(): fumo/erba_grams = quanto ha PORTATO ciascuno,
+				// my_* = totale della sessione (la quota T/N la ricava personalSplit in lettura)
+				const participants = ids.map(uid => ({
+					user_id: uid,
+					fumo_grams: uid === plan.brought ? split.fumo : 0,
+					erba_grams: uid === plan.brought ? split.erba : 0,
+					my_fumo_grams: split.fumo,
+					my_erba_grams: split.erba,
+					not_mine: uid !== plan.brought,
+				}));
+				const { error } = await supabaseClient.rpc('create_shared_session', {
+					p_date: entries[i].date, p_time: entries[i].time, p_ts: tsList[i],
+					p_latitude: loc.lat, p_longitude: loc.lng, p_location_name: loc.name,
+					p_participants: participants,
+					p_context_tag: null, p_mood_rating: null, p_photo_path: null,
+				});
+				if (error) {
+					console.error('Errore log veloce condiviso:', error);
+					if (savedTs.length === 0) { alert(t('quick.sharedSaveError')); return; }
+					break; // alcune J salvate: si mostra quello che c'e'
+				}
+				savedTs.push(tsList[i]);
+			}
+		} else {
+			const payloads = entries.map((e, i) => ({
+				type,
+				grams: quickRound(split.fumo + split.erba),
+				fumo_grams: split.fumo, erba_grams: split.erba,
+				my_fumo_grams: split.fumo, my_erba_grams: split.erba,
+				date: e.date, time: e.time, ts: tsList[i],
+				latitude: loc.lat, longitude: loc.lng, location_name: loc.name,
+				not_mine: !!plan.notMine,
+				context_tag: null, mood_rating: null, photo_path: null,
+			}));
+			if (isGuestMode) {
+				mode = 'guest';
+				const guestSmokes = getGuestSmokes();
+				payloads.forEach(p => guestSmokes.push({ id: genGuestId(), ...p }));
+				setGuestSmokes(guestSmokes);
+			} else {
+				const rows = payloads.map(p => ({ ...p, user_id: currentUser.id }));
+				if (!navigator.onLine) {
+					mode = 'pending';
+					rows.forEach(addPendingSession);
+				} else {
+					const { error } = await supabaseClient.from('smokes').insert(rows);
+					if (error) {
+						console.error('Errore log veloce, sessioni in coda:', error);
+						mode = 'pending';
+						rows.forEach(addPendingSession);
+					} else {
+						mode = 'online';
+					}
+				}
+			}
+		}
+
+		if (window.va) window.va('pageview', { route: '/virtual/quick-log/' + source });
+
+		await loadData();
+		const savedEntries = entries.filter((_, i) => savedTs.includes(tsList[i]));
+		if (!isGuestMode && mode !== 'pending') {
+			const lastDate = savedEntries.reduce((max, e) => (e.date > max ? e.date : max), savedEntries[0].date);
+			await handleSessionLoggedForBreaks(lastDate);
+		}
+
+		quickLast = {
+			mode,
+			tsList: savedTs,
+			split,
+			count: savedTs.length,
+			when: plan.when,
+			moment: plan.moment,
+			friendNames: plan.friends.length ? quickFriendNames(plan.friends) : '',
+			undoable: mode !== 'shared' && !hadBreak,
+			hadBreak,
+			context: null,
+			mood: null,
+		};
+		showQuickDone();
+	} catch (e) {
+		console.error('Errore log veloce:', e);
+		alert(t('quick.saveError'));
+	} finally {
+		quickSaving = false;
+		setQuickBusy(false);
+		if (quickState && !quickSheetEl('qsCompose').hidden) renderQuickCompose();
+	}
+}
+
+// ---------- foglio: stato "fatto" ----------
+function showQuickDone() {
+	const last = quickLast;
+	if (!last) return;
+	quickState = null;
+	quickSheetEl('qsCompose').hidden = true;
+	quickSheetEl('qsDone').hidden = false;
+
+	quickSheetEl('qsDoneTitle').textContent = tn('quick.doneTitle', last.count);
+	let whenText;
+	if (last.when === 'now') {
+		whenText = t('quick.doneNow');
+	} else {
+		const w = QUICK_WHEN.find(x => x.key === last.when);
+		const m = QUICK_MOMENTS.find(x => x.key === last.moment);
+		whenText = t(w.label) + (m ? ' · ' + t(m.label) : '');
+	}
+	const parts = [quickWhatLabel(last.split), whenText];
+	if (last.friendNames) parts.push(t('quick.doneWith', { friends: last.friendNames }));
+	const streak = diaryStreak();
+	quickSheetEl('qsDoneSummary').innerHTML = escapeHtml(parts.join(' · '))
+		+ (streak > 0 ? `<br><strong>${escapeHtml(tn('quick.streakLine', streak))}</strong>` : '');
+
+	renderQuickDetails();
+
+	const note = quickSheetEl('qsDoneNote');
+	const noteText = last.mode === 'pending' ? t('quick.doneOffline')
+		: last.mode === 'shared' ? t('quick.doneSharedNoUndo')
+		: last.hadBreak ? t('quick.doneBreakNoUndo') : '';
+	note.textContent = noteText;
+	note.hidden = !noteText;
+	quickSheetEl('qsUndoBtn').hidden = !last.undoable;
+
+	const overlay = quickSheetEl('quickLogSheet');
+	if (overlay.hidden) showQuickSheet();
+}
+
+function renderQuickDetails() {
+	const last = quickLast;
+	if (!last) return;
+	quickSheetEl('qsContext').innerHTML = QUICK_CONTEXTS.map(c => quickChip(c.key, escapeHtml(t(c.label)), last.context === c.key)).join('');
+	quickSheetEl('qsMood').innerHTML = [1, 2, 3, 4, 5].map(n => quickChip(String(n), String(n), last.mood === n)).join('');
+}
+
+function onQuickDetailClick(containerId, key) {
+	const last = quickLast;
+	if (!last) return;
+	if (containerId === 'qsContext') last.context = last.context === key ? null : key;
+	if (containerId === 'qsMood') {
+		const n = parseInt(key, 10);
+		last.mood = last.mood === n ? null : n;
+	}
+	renderQuickDetails();
+}
+
+// Contesto/umore scelti nello stato "fatto": scritti sulle proprie righe appena salvate
+// (in una condivisa solo sulla propria, come fa create_shared_session con p_context_tag).
+async function quickApplyDetails(last) {
+	if (!last || (last.context === null && last.mood === null) || last.tsList.length === 0) return;
+	const upd = {};
+	if (last.context !== null) upd.context_tag = last.context;
+	if (last.mood !== null) upd.mood_rating = last.mood;
+	try {
+		if (last.mode === 'guest') {
+			const guestSmokes = getGuestSmokes();
+			guestSmokes.forEach(s => { if (last.tsList.includes(s.ts)) Object.assign(s, upd); });
+			setGuestSmokes(guestSmokes);
+		} else if (last.mode === 'pending') {
+			const pending = getPendingSessions();
+			pending.forEach(p => { if (last.tsList.includes(p.ts)) Object.assign(p, upd); });
+			localStorage.setItem('jt_pending_sessions', JSON.stringify(pending));
+			// la coda potrebbe essersi gia' svuotata nel frattempo
+			if (navigator.onLine) {
+				await supabaseClient.from('smokes').update(upd).in('ts', last.tsList).eq('user_id', currentUser.id);
+			}
+		} else {
+			const { error } = await supabaseClient.from('smokes').update(upd).in('ts', last.tsList).eq('user_id', currentUser.id);
+			if (error) throw error;
+		}
+		showMessage(t('quick.detailsSaved'));
+		await loadData();
+	} catch (e) {
+		console.error('Errore dettagli log veloce:', e);
+		showMessage(t('quick.detailsError'));
+	}
+}
+
+async function quickUndo() {
+	const last = quickLast;
+	if (!last || !last.undoable) return;
+	try {
+		if (last.mode === 'guest') {
+			setGuestSmokes(getGuestSmokes().filter(s => !last.tsList.includes(s.ts)));
+		} else {
+			if (last.mode === 'pending') {
+				const pending = getPendingSessions().filter(p => !last.tsList.includes(p.ts));
+				localStorage.setItem('jt_pending_sessions', JSON.stringify(pending));
+			}
+			if (last.mode === 'online' || navigator.onLine) {
+				const { error } = await supabaseClient.from('smokes').delete().in('ts', last.tsList).eq('user_id', currentUser.id);
+				if (error) throw error;
+			}
+		}
+	} catch (e) {
+		console.error('Errore annulla log veloce:', e);
+		alert(t('quick.undoError'));
+		return;
+	}
+	quickLast = null; // niente dettagli da applicare
+	await closeQuickSheet();
+	showMessage(t('quick.undone'));
+	if (window.va) window.va('pageview', { route: '/virtual/quick-log/undo' });
+	await loadData();
+}
+
+// ========== STREAK DEL DIARIO + CHECK-IN "OGGI NIENTE" ==========
+// La serie in Home conta i giorni in cui il diario e' aggiornato, non i giorni in cui si e'
+// fumato: un giorno vale se ha almeno una sessione, un check-in "oggi niente" (tabella
+// day_checkins, in ospite localStorage) oppure cade in una tolerance break. Cosi' non premia
+// il consumo e chi fa una pausa non perde la serie. Contiene sempre i giorni con sessione,
+// quindi non e' mai piu' bassa della vecchia serie: nessun utente vede il numero calare.
+// La serie "di consumo" (calculateStreak/longestStreak) resta per Stats e traguardi streak_*.
+const GUEST_CHECKINS_KEY = 'jt_guest_checkins';
+
+function getGuestCheckins() {
+	try { return JSON.parse(localStorage.getItem(GUEST_CHECKINS_KEY) || '[]'); } catch (e) { return []; }
+}
+
+function setGuestCheckins(arr) {
+	try { localStorage.setItem(GUEST_CHECKINS_KEY, JSON.stringify(arr)); } catch (e) {}
+}
+
+async function loadDayCheckins() {
+	if (isGuestMode) {
+		dayCheckins = new Set(getGuestCheckins());
+	} else if (currentUser) {
+		let data = null, error = null;
+		try {
+			({ data, error } = await supabaseClient.from('day_checkins').select('date'));
+		} catch (e) {
+			error = e;
+		}
+		if (error) {
+			console.error('Errore caricamento check-in:', error);
+			dayCheckins = new Set(getLocalCache('checkins') || []);
+		} else {
+			dayCheckins = new Set((data || []).map(r => r.date));
+			cacheLocalData('checkins', [...dayCheckins]);
+		}
+	}
+	renderHomeSummary();
+	checkReminderBanner();
+}
+
+// Le pause che contano come giorni "tracciati": quella in corso e quelle concluse davvero
+// (non i tentativi pianificati falliti ne' quelli mai confermati).
+function breakCountsForDiary(b) {
+	if (b.is_active) return true;
+	return !!b.end_date && !b.attempted && (b.origin !== 'planned' || !!b.confirmed_at);
+}
+
+function diaryDayNumSet() {
+	const set = new Set(smokes.map(s => dayNum(s.date)));
+	dayCheckins.forEach(d => set.add(dayNum(d)));
+	if (!isGuestMode) {
+		const today = dayNum(todayStr());
+		for (const b of allBreaks) {
+			if (!b.start_date || !breakCountsForDiary(b)) continue;
+			const end = Math.min(today, b.end_date ? dayNum(b.end_date) - 1 : today);
+			const start = Math.max(dayNum(b.start_date), end - 3660);
+			for (let d = start; d <= end; d++) set.add(d);
+		}
+	}
+	return set;
+}
+
+// Serie viva se oggi o ieri sono tracciati (come calculateStreak).
+function diaryStreak(set) {
+	set = set || diaryDayNumSet();
+	const today = dayNum(todayStr());
+	let d = set.has(today) ? today : (set.has(today - 1) ? today - 1 : null);
+	if (d === null) return 0;
+	let n = 0;
+	while (set.has(d)) { n++; d--; }
+	return n;
+}
+
+function longestDiaryStreak(set) {
+	set = set || diaryDayNumSet();
+	const days = [...set].sort((a, b) => a - b);
+	if (days.length === 0) return 0;
+	let best = 1, run = 1;
+	for (let i = 1; i < days.length; i++) {
+		if (days[i] - days[i - 1] === 1) { run++; if (run > best) best = run; }
+		else run = 1;
+	}
+	return best;
+}
+
+// Riga sotto i bottoni della Home: "oggi niente?" se oggi non c'e' nulla; se manca anche ieri
+// ma l'altro ieri c'era, propone di segnare ieri per salvare la serie.
+function renderDayCheckinRow(set) {
+	const row = document.getElementById('dayCheckinRow');
+	if (!row) return;
+	if (!smokesLoaded) { row.hidden = true; return; }
+	set = set || diaryDayNumSet();
+	const today = todayStr();
+	const yesterday = shiftDateStr(today, -1);
+	const btn = document.getElementById('dayCheckinBtn');
+	const done = document.getElementById('dayCheckinDone');
+	const doneText = document.getElementById('dayCheckinDoneText');
+	const hasSessionToday = smokes.some(s => s.date === today);
+
+	const showDone = (date, key) => {
+		btn.hidden = true;
+		done.hidden = false;
+		doneText.textContent = t(key);
+		done.dataset.date = date;
+		row.hidden = false;
+	};
+	const showBtn = (date, text) => {
+		done.hidden = true;
+		btn.hidden = false;
+		btn.textContent = text;
+		btn.dataset.date = date;
+		row.hidden = false;
+	};
+
+	if (hasSessionToday) { row.hidden = true; return; }
+	if (dayCheckins.has(today)) { showDone(today, 'checkin.doneToday'); return; }
+	if (lastCheckinDate === yesterday && dayCheckins.has(yesterday)) { showDone(yesterday, 'checkin.doneYesterday'); return; }
+
+	const todayN = dayNum(today);
+	if (set.has(todayN)) { row.hidden = true; return; } // es. giorno di pausa
+	if (!set.has(todayN - 1) && set.has(todayN - 2)) {
+		let n = 0, d = todayN - 2;
+		while (set.has(d)) { n++; d--; }
+		showBtn(yesterday, t('checkin.yesterdayBtn', { count: n + 1 }));
+		return;
+	}
+	showBtn(today, t('checkin.todayBtn'));
+}
+
+async function setDayCheckin(date, on) {
+	if (!date) return false;
+	if (isGuestMode) {
+		const list = new Set(getGuestCheckins());
+		if (on) list.add(date); else list.delete(date);
+		setGuestCheckins([...list]);
+	} else {
+		if (!currentUser) return false;
+		if (!navigator.onLine) { showMessage(t('checkin.offline')); return false; }
+		const res = on
+			? await supabaseClient.from('day_checkins').upsert({ user_id: currentUser.id, date }, { onConflict: 'user_id,date', ignoreDuplicates: true })
+			: await supabaseClient.from('day_checkins').delete().eq('user_id', currentUser.id).eq('date', date);
+		if (res.error) {
+			console.error('Errore check-in:', res.error);
+			showMessage(t('checkin.error'));
+			return false;
+		}
+	}
+	if (on) dayCheckins.add(date); else dayCheckins.delete(date);
+	lastCheckinDate = on ? date : null;
+	if (!isGuestMode) cacheLocalData('checkins', [...dayCheckins]);
+	if (on && window.va) window.va('pageview', { route: '/virtual/day-checkin' });
+	homeAnimateOnce = false;
+	renderHomeSummary();
+	checkReminderBanner();
+	return true;
+}
+
+// Check-in fatti in ospite: copiati sull'account alla registrazione (best effort, non blocca
+// la migrazione delle sessioni).
+async function migrateGuestCheckins(userId) {
+	const list = getGuestCheckins();
+	if (list.length === 0) return;
+	try {
+		const { error } = await supabaseClient.from('day_checkins')
+			.upsert(list.map(date => ({ user_id: userId, date })), { onConflict: 'user_id,date', ignoreDuplicates: true });
+		if (!error) setGuestCheckins([]);
+	} catch (e) {
+		console.error('Errore migrazione check-in ospite:', e);
+	}
+}
+
+// ========== LINK PROFONDI: scorciatoie PWA (#log / #add) ==========
+// manifest.json -> shortcuts. Si usa l'hash (non ?query) perche' il service worker serve /app
+// dalla cache con match esatto dell'URL: /app#log fa hit anche offline, /app?log no.
+function readLaunchIntent() {
+	const h = location.hash;
+	if (h !== '#log' && h !== '#add') return null;
+	try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+	return h.slice(1);
+}
+
+async function consumeLaunchIntent() {
+	const intent = pendingLaunchIntent;
+	pendingLaunchIntent = null;
+	if (!intent || (!currentUser && !isGuestMode)) return;
+	if (window.va) window.va('pageview', { route: '/virtual/launch/' + intent });
+	if (intent === 'add') { showPage('add'); return; }
+	await whenSmokesSettled();
+	showPage('home');
+	openQuickSheet();
+}
+
+pendingLaunchIntent = readLaunchIntent();
+window.addEventListener('hashchange', () => {
+	const intent = readLaunchIntent();
+	if (!intent) return;
+	pendingLaunchIntent = intent;
+	if (currentUser || isGuestMode) consumeLaunchIntent();
+});
+
+// ========== LOG VELOCE + CHECK-IN: eventi ==========
+(function initQuickLog() {
+	const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
+
+	on('quickLogBtn', 'click', onQuickLogTap);
+	on('quickLogMoreBtn', 'click', () => openQuickSheet());
+	on('quickLogFullBtn', 'click', () => showPage('add'));
+	on('homeBreakLogBtn', 'click', () => openQuickSheet());
+
+	on('dayCheckinBtn', 'click', e => setDayCheckin(e.currentTarget.dataset.date, true));
+	on('dayCheckinUndoBtn', 'click', () => {
+		const date = document.getElementById('dayCheckinDone')?.dataset.date;
+		if (date) setDayCheckin(date, false);
+	});
+	on('reminderCheckinBtn', 'click', () => setDayCheckin(todayStr(), true));
+
+	on('qsCloseBtn', 'click', () => closeQuickSheet());
+	on('qsDoneBtn', 'click', () => closeQuickSheet());
+	on('qsUndoBtn', 'click', quickUndo);
+	on('qsSaveBtn', 'click', onQuickSaveClick);
+	on('qsMinus', 'click', () => { if (quickState && quickState.count > 1) { quickState.count--; renderQuickCompose(); } });
+	on('qsPlus', 'click', () => { if (quickState && quickState.count < QUICK_MAX_COUNT) { quickState.count++; renderQuickCompose(); } });
+	on('qsCustomGrams', 'input', e => {
+		if (!quickState) return;
+		quickState.customGrams = e.target.value;
+		quickState.exactSplit = null;
+		renderQuickCompose();
+	});
+	on('quickLogSheet', 'click', e => { if (e.target === e.currentTarget) closeQuickSheet(); });
+
+	['qsSubstance', 'qsGrams', 'qsWhen', 'qsMoment', 'qsFriends', 'qsBrought'].forEach(id => {
+		on(id, 'click', e => {
+			const chip = e.target.closest('.qs-chip');
+			if (chip) onQuickChipClick(id, chip.dataset.key);
+		});
+	});
+	['qsContext', 'qsMood'].forEach(id => {
+		on(id, 'click', e => {
+			const chip = e.target.closest('.qs-chip');
+			if (chip) onQuickDetailClick(id, chip.dataset.key);
+		});
+	});
+
+	document.addEventListener('keydown', e => {
+		if (e.key === 'Escape' && !document.getElementById('quickLogSheet')?.hidden) closeQuickSheet();
+	});
+	window.addEventListener('online', () => { if (quickState) renderQuickCompose(); });
+	window.addEventListener('offline', () => { if (quickState) renderQuickCompose(); });
+	document.addEventListener('i18n:change', () => {
+		renderQuickLogButton();
+		if (quickState) renderQuickCompose();
+		else if (quickLast) showQuickDone();
+	});
+})();
